@@ -185,6 +185,9 @@
       <button class="lv" data-lv="6">超强</button>
     </div>
     <div class="tip" id="bookTip" style="margin-bottom:4px"></div>
+    <div class="room" style="margin-top:2px">
+      <button id="startBtn" class="pri" style="flex:1 1 100%">开始对局</button>
+    </div>
   </div>
   <div id="onlineOpts" style="display:none">
     <div class="room">
@@ -309,8 +312,17 @@
     el.grid.innerHTML = p.join("");
   }
 
+  // 我执黑时把棋盘翻转，自己的子永远在下方
+  function isFlipped() {
+    if (S.mode === "ai") { return S.humanSide === "b"; }
+    if (S.mode === "online") { return S.myColor === "b"; }
+    return false;
+  }
+
   function posStyle(x, y) {
-    return "left:" + (x / 8 * 100) + "%;top:" + (y / 9 * 100) + "%";
+    var fx = isFlipped() ? 8 - x : x;
+    var fy = isFlipped() ? 9 - y : y;
+    return "left:" + (fx / 8 * 100) + "%;top:" + (fy / 9 * 100) + "%";
   }
 
   var CH = { K: "帅", A: "仕", B: "相", N: "马", R: "车", C: "炮", P: "兵",
@@ -374,7 +386,7 @@
 
   function updateStatus() {
     if (S.over) { el.status.innerHTML = "<b>" + S.result + "</b>"; return; }
-    if (S.mustPick) { el.status.innerHTML = "先选一个难度，点完立刻开局"; return; }
+    if (S.mustPick) { el.status.innerHTML = "先选难度和先后手，点「开始对局」"; return; }
     if (S.check) {
       var who = (S.mode !== "ai" || S.side === S.humanSide) ? "你" : "电脑";
       var tag = (S.mode !== "ai" || S.side === S.humanSide) ? "<b style='color:#ff6b6b'>⚠ " + who + "被将军了</b>" : "⚠ " + who + "被将军了";
@@ -446,6 +458,7 @@
     if (!r.width || !r.height) { return; }
     var gx = Math.round((e.clientX - r.left) / (r.width / 8));
     var gy = Math.round((e.clientY - r.top) / (r.height / 9));
+    if (isFlipped()) { gx = 8 - gx; gy = 9 - gy; }
     if (gx < 0 || gx > 8 || gy < 0 || gy > 9) { return; }
     for (var i = 0; i < S.curMoves.length; i++) {
       if (S.curMoves[i].tx === gx && S.curMoves[i].ty === gy) { return; }
@@ -725,7 +738,7 @@
       S.mustPick = true;
       reset();
       openPanel(true);
-      el.hintText.textContent = "先选个难度，点一下就开始";
+      el.hintText.textContent = "选难度、选先后手，点「开始对局」";
     }
     else if (m === "self") { reset(); }
     else { reset(); el.hintText.textContent = "建房间，或输入 6 位房间号加入"; }
@@ -822,14 +835,30 @@
     });
   });
 
+  // 开局：难度和先后手都选好，再点“开始对局”
+  function startGame() {
+    S.mustPick = false;
+    reset();
+    openPanel(false);
+    var lvName = (XQ.LEVELS[S.level] && XQ.LEVELS[S.level].name) || "普通";
+    var who = S.humanSide === "r" ? "你先走（执红）" : "电脑先走（你执黑）";
+    el.hintText.textContent = lvName + "难度 · " + who + "，开局";
+    if (S.humanSide === "b") { aiTurn(); }
+  }
+
   // 先后手：我执红先走 / 电脑先走（我执黑）
   document.querySelectorAll(".side").forEach(function (b) {
     b.addEventListener("click", function () {
       S.humanSide = b.dataset.side;
       document.querySelectorAll(".side").forEach(function (o) { o.classList.toggle("pri", o === b); });
       if (S.mode !== "ai") { setMode("ai"); }
-      var who = S.humanSide === "r" ? "你先走（执红）" : "电脑先走（你执黑）";
-      if (S.mustPick) { el.hintText.textContent = who + "——再点个难度就开局"; render(); return; }
+      var who = S.humanSide === "r" ? "你先走（执红，子在下）" : "你执黑（子在下，电脑先走）";
+      if (S.mustPick) {
+        var lvName = (XQ.LEVELS[S.level] && XQ.LEVELS[S.level].name) || "普通";
+        el.hintText.textContent = "难度 " + lvName + " · " + who + "，点「开始对局」";
+        render();
+        return;
+      }
       reset();
       el.hintText.textContent = who;
       openPanel(false);
@@ -846,18 +875,19 @@
     } catch (e) {}
   })();
 
+  document.getElementById("startBtn").addEventListener("click", startGame);
+
   document.querySelectorAll(".lv").forEach(function (b) {
     b.addEventListener("click", function () {
       S.level = parseInt(b.dataset.lv, 10);
       document.querySelectorAll(".lv").forEach(function (o) { o.classList.toggle("pri", o === b); });
-      el.hintText.textContent = "难度：" + b.textContent;
-      if (S.mode === "ai" && (S.mustPick || S.history.length === 0)) {
-        S.mustPick = false;
-        reset();
-        openPanel(false);
-        el.hintText.textContent = "难度：" + b.textContent + (S.humanSide === "b" ? " · 电脑先走" : " · 你先走") + "，开局";
-        if (S.humanSide === "b") { aiTurn(); }
+      if (S.mode === "ai" && S.mustPick) {
+        var who = S.humanSide === "r" ? "你先走（执红）" : "你执黑（电脑先走）";
+        el.hintText.textContent = "难度 " + b.textContent + " · " + who + "，点「开始对局」";
+        render();
+        return;
       }
+      el.hintText.textContent = "难度改成「" + b.textContent + "」，下一步生效";
     });
   });
 
@@ -876,7 +906,7 @@
       S.fen = START; S.side = "r"; S.history = []; S.over = false; S.result = ""; S.lastMove = null;
       render(); pushOnline();
     } else {
-      if (S.mode === "ai" && S.mustPick) { openPanel(true); el.hintText.textContent = "先选个难度，点一下难度按钮就开局"; return; }
+      if (S.mode === "ai" && S.mustPick) { startGame(); return; }
       reset(); if (S.mode === "ai" && S.humanSide === "b") { aiTurn(); }
     }
   });
