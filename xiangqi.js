@@ -634,11 +634,11 @@
   var LEVELS = [
     null,
     { name: "入门", depth: 2, ms: 150, noise: 700, spread: 900, bookP: 0.7 },
-    { name: "简单", depth: 4, ms: 300, noise: 260, spread: 280, bookP: 0.9 },
-    { name: "普通", depth: 6, ms: 700, noise: 70, spread: 130, bookP: 0.95 },
-    { name: "困难", depth: 10, ms: 1200, noise: 0, spread: 60, bookP: 0.95 },
-    { name: "大师", depth: 14, ms: 1800, noise: 0, spread: 24, bookP: 0.95 },
-    { name: "超强", depth: 20, ms: 3000, noise: 0, spread: 0, bookP: 0.95 }
+    { name: "简单", depth: 4, ms: 300, noise: 260, spread: 280, bookP: 1 },
+    { name: "普通", depth: 6, ms: 700, noise: 70, spread: 130, bookP: 1 },
+    { name: "困难", depth: 10, ms: 1200, noise: 0, spread: 60, bookP: 1 },
+    { name: "大师", depth: 14, ms: 1800, noise: 0, spread: 24, bookP: 1 },
+    { name: "超强", depth: 20, ms: 3000, noise: 0, spread: 0, bookP: 1 }
   ];
 
   // ---------------- 开局棋谱库 ----------------
