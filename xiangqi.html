@@ -171,6 +171,11 @@
   </div>
   <div id="aiOpts" style="display:none">
     <div class="room" style="flex-wrap:wrap;gap:6px">
+      <span class="tip">谁先走</span>
+      <button class="side pri" data-side="r">我先走（红）</button>
+      <button class="side" data-side="b">电脑先走（我执黑）</button>
+    </div>
+    <div class="room" style="flex-wrap:wrap;gap:6px">
       <span class="tip">难度</span>
       <button class="lv" data-lv="1">入门</button>
       <button class="lv" data-lv="2">简单</button>
@@ -179,6 +184,7 @@
       <button class="lv" data-lv="5">大师</button>
       <button class="lv" data-lv="6">超强</button>
     </div>
+    <div class="tip" id="bookTip" style="margin-bottom:4px"></div>
   </div>
   <div id="onlineOpts" style="display:none">
     <div class="room">
@@ -204,6 +210,7 @@
 </div>
 
 
+<script src="xiangqi_book.js"></script>
 <script src="xiangqi.js"></script>
 <script>
 (function () {
@@ -220,6 +227,7 @@
     dot: document.getElementById("dot"),
     moves: document.getElementById("moves"),
     aiOpts: document.getElementById("aiOpts"),
+    bookTip: document.getElementById("bookTip"),
     onlineOpts: document.getElementById("onlineOpts"),
     roomInput: document.getElementById("roomInput"),
     roomInfo: document.getElementById("roomInfo"),
@@ -380,7 +388,8 @@
       if (S.thinking) {
         var n = S.thinkNodes || 0;
         var ntxt = n >= 10000 ? Math.round(n / 10000) + " 万局面" : n + " 个局面";
-        el.status.innerHTML = "电脑在想…<span style='opacity:.7'>第 " + (S.thinkDepth || 1) + " 层 · " + ntxt + "</span>";
+        var head = (S.history.length === 0 && S.humanSide === "b") ? "电脑先走…" : "电脑在想…";
+        el.status.innerHTML = head + "<span style='opacity:.7'>第 " + (S.thinkDepth || 1) + " 层 · " + ntxt + "</span>";
       } else {
         el.status.innerHTML = S.side === S.humanSide ? "轮到你走（你执<b>" + (S.humanSide === "r" ? "红" : "黑") + "</b>）"
           : "电脑走棋中…";
@@ -813,6 +822,30 @@
     });
   });
 
+  // 先后手：我执红先走 / 电脑先走（我执黑）
+  document.querySelectorAll(".side").forEach(function (b) {
+    b.addEventListener("click", function () {
+      S.humanSide = b.dataset.side;
+      document.querySelectorAll(".side").forEach(function (o) { o.classList.toggle("pri", o === b); });
+      if (S.mode !== "ai") { setMode("ai"); }
+      var who = S.humanSide === "r" ? "你先走（执红）" : "电脑先走（你执黑）";
+      if (S.mustPick) { el.hintText.textContent = who + "——再点个难度就开局"; render(); return; }
+      reset();
+      el.hintText.textContent = who;
+      openPanel(false);
+      if (S.humanSide === "b") { aiTurn(); }
+    });
+  });
+
+  // 开局库规模，写在难度下面，让人知道电脑背了多少谱
+  (function () {
+    if (!XQ.bookInfo) { return; }
+    try {
+      var bi = XQ.bookInfo();
+      el.bookTip.textContent = "开局棋谱库：" + bi.lines + " 条主变 · " + bi.positions + " 个局面，前 10 步左右按谱走，谱外靠计算。";
+    } catch (e) {}
+  })();
+
   document.querySelectorAll(".lv").forEach(function (b) {
     b.addEventListener("click", function () {
       S.level = parseInt(b.dataset.lv, 10);
@@ -822,7 +855,7 @@
         S.mustPick = false;
         reset();
         openPanel(false);
-        el.hintText.textContent = "难度：" + b.textContent + "，开局";
+        el.hintText.textContent = "难度：" + b.textContent + (S.humanSide === "b" ? " · 电脑先走" : " · 你先走") + "，开局";
         if (S.humanSide === "b") { aiTurn(); }
       }
     });

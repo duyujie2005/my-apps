@@ -1,5 +1,5 @@
 /* 象棋 AI 后台线程：把长考从主线程挪走，页面不卡 */
-importScripts("xiangqi.js");
+importScripts("xiangqi_book.js", "xiangqi.js");
 
 self.onmessage = function (e) {
   var d = e.data || {};

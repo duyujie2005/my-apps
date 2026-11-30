@@ -633,13 +633,88 @@
 
   var LEVELS = [
     null,
-    { name: "入门", depth: 2, ms: 150, noise: 700 },
-    { name: "简单", depth: 4, ms: 300, noise: 260 },
-    { name: "普通", depth: 6, ms: 700, noise: 70 },
-    { name: "困难", depth: 10, ms: 1200, noise: 0 },
-    { name: "大师", depth: 14, ms: 1800, noise: 0 },
-    { name: "超强", depth: 20, ms: 3000, noise: 0 }
+    { name: "入门", depth: 2, ms: 150, noise: 700, spread: 900, bookP: 0.7 },
+    { name: "简单", depth: 4, ms: 300, noise: 260, spread: 280, bookP: 0.9 },
+    { name: "普通", depth: 6, ms: 700, noise: 70, spread: 130, bookP: 0.95 },
+    { name: "困难", depth: 10, ms: 1200, noise: 0, spread: 60, bookP: 0.95 },
+    { name: "大师", depth: 14, ms: 1800, noise: 0, spread: 24, bookP: 0.95 },
+    { name: "超强", depth: 20, ms: 3000, noise: 0, spread: 0, bookP: 0.95 }
   ];
+
+  // ---------------- 开局棋谱库 ----------------
+  // 数据来自 xiangqi_book.js：每行 "fx fy tx ty" 四位一步，多条线用 | 分隔
+  var _book = null;
+
+  function posKey(bb, side) {
+    var s = "", i;
+    for (i = 0; i < 90; i++) { s += (bb[i] || "."); }
+    return s + side;
+  }
+
+  function bookBuild() {
+    if (_book) { return _book; }
+    _book = Object.create(null);
+    var raw = (typeof g.XQ_BOOK === "string") ? g.XQ_BOOK : "";
+    if (!raw) { return _book; }
+    var lines = raw.split("|"), k, i;
+    for (k = 0; k < lines.length; k++) {
+      var toks = lines[k].split(" "), b = parseFEN(START_FEN), side = "r";
+      for (i = 0; i < toks.length; i++) {
+        var t = toks[i];
+        if (t.length < 4) { continue; }
+        var fx = +t.charAt(0), fy = +t.charAt(1), tx = +t.charAt(2), ty = +t.charAt(3);
+        if (fx > 8 || fy > 9 || tx > 8 || ty > 9) { continue; }
+        var key = posKey(b, side);
+        var code = enc(fx, fy, tx, ty);
+        var slot = _book[key];
+        if (!slot) { slot = _book[key] = []; }
+        var hit = 0;
+        for (var j = 0; j < slot.length; j++) { if (slot[j][0] === code) { slot[j][1]++; hit = 1; break; } }
+        if (!hit) { slot.push([code, 1]); }
+        var nb = b.slice();
+        make(nb, { fx: fx, fy: fy, tx: tx, ty: ty });
+        b = nb;
+        side = other(side);
+      }
+    }
+    return _book;
+  }
+
+  function bookInfo() {
+    var bk = bookBuild(), pos = 0, mv = 0, br = 0;
+    for (var k in bk) { pos++; mv += bk[k].length; if (bk[k].length > 1) { br++; } }
+    return { positions: pos, moves: mv, branches: br, lines: (g.XQ_BOOK_INFO && g.XQ_BOOK_INFO.lines) || 0 };
+  }
+
+  // 从棋谱库里挑一步（按出现次数加权，随机挑，同一局面每局可能走不一样的）
+  function bookPick(level, repList) {
+    var bk = bookBuild(), cfg = LEVELS[level];
+    if (!bk || !cfg) { return 0; }
+    if (Math.random() > (cfg.bookP || 0)) { return 0; }
+    var bb = new Array(90), i;
+    for (i = 0; i < 90; i++) { bb[i] = charOf(BB[i]); }
+    var slot = bk[posKey(bb, TURN > 0 ? "r" : "b")];
+    if (!slot || !slot.length) { return 0; }
+    var cands = [], total = 0;
+    for (i = 0; i < slot.length; i++) {
+      var code = slot[i][0], w = slot[i][1];
+      if (repList && repList.length) {
+        makeI(0, code);
+        var f = toFEN(BB, TURN > 0 ? "b" : "r");
+        unmakeI(0, code);
+        if (repList.indexOf(f) >= 0) { continue; }
+      }
+      cands.push([code, w]);
+      total += w;
+    }
+    if (!cands.length) { return 0; }
+    var r = Math.random() * total, acc = 0;
+    for (i = 0; i < cands.length; i++) {
+      acc += cands[i][1];
+      if (r <= acc) { return cands[i][0]; }
+    }
+    return cands[0][0];
+  }
 
   function think(fen, side, level, onInfo, repList, msCap) {
     var cfg = LEVELS[level] || LEVELS[3];
@@ -656,7 +731,19 @@
     var t0 = Date.now();
     var list = legalRootMoves(TURN);
     if (!list.length) { return null; }
+
+    // 开局先查棋谱库：按谱走，像人一样开局；同一局面按出现次数加权随机，所以每局可能不一样
+    var bmv = bookPick(level, repList);
+    if (bmv) {
+      var bfx = bmv & 15, bfy = (bmv >> 4) & 15, btx = (bmv >> 8) & 15, bty = (bmv >> 12) & 15;
+      return {
+        fx: bfx, fy: bfy, tx: btx, ty: bty,
+        cap: charOf(bi[bty * 9 + btx]),
+        depth: 0, score: 0, nodes: 0, ms: Date.now() - t0, book: true
+      };
+    }
     var best = list[0], bestScore = 0, doneDepth = 0;
+    var lastMoves = null, lastScores = null;
     var order = [];
     var oscore = [];
     for (i = 0; i < list.length; i++) {
@@ -682,6 +769,7 @@
 
     for (var d = 1; d <= cfg.depth; d++) {
       var alpha = -INF, bm = 0, bs = -INF, bsv = 0;
+      var scores = new Array(order.length);
       for (var oi = 0; oi < order.length; oi++) {
         var mvi = list[order[oi]];
         makeI(0, mvi);
@@ -698,16 +786,41 @@
         if (stopped) { break; }
         var vv = v + (cfg.noise ? (Math.random() * cfg.noise - cfg.noise / 2) : 0);
         if (repPen) { vv -= repPen[order[oi]]; }
+        scores[oi] = vv;
         if (vv > bs) { bs = vv; bm = mvi; bsv = v; if (v > alpha) { alpha = v; } }
       }
       if (stopped && bm === 0) { break; }
       if (bm) {
-        best = bm; bestScore = bsv; doneDepth = d;
+        best = bm; bestScore = bs; doneDepth = d;
+        lastMoves = [];
+        lastScores = [];
+        for (i = 0; i < order.length; i++) {
+          if (typeof scores[i] === "number") { lastMoves.push(list[order[i]]); lastScores.push(scores[i]); }
+        }
         for (i = 0; i < order.length; i++) { if (list[order[i]] === bm) { order.unshift(order[i]); order.splice(i + 1, 1); break; } }
         if (onInfo) { onInfo({ depth: d, score: bsv, nodes: nodes, ms: Date.now() - t0 }); }
         if (Math.abs(bsv) > MATE - 2000) { break; }
       }
       if (stopped || Date.now() > deadline) { break; }
+    }
+
+    // 走法多样化：在“最好的一群着法”里按分数加权随机挑，不再每次都走同一步
+    var spread = cfg.spread || 0;
+    if (lastMoves && spread > 0 && Math.abs(bestScore) < MATE - 2000) {
+      var cMv = [], cW = [], cN = 0, tot = 0, lo = bestScore - spread;
+      for (i = 0; i < lastMoves.length; i++) {
+        if (lastScores[i] < lo) { continue; }
+        var rel = (lastScores[i] - lo) / Math.max(1, spread);
+        var wgt = 1 + 3 * rel * rel;
+        cMv.push(lastMoves[i]); cW.push(wgt); tot += wgt; cN++;
+      }
+      if (cN > 1) {
+        var rr = Math.random() * tot, acc = 0;
+        for (i = 0; i < cN; i++) {
+          acc += cW[i];
+          if (rr <= acc) { best = cMv[i]; break; }
+        }
+      }
     }
 
     var fx = best & 15, fy = (best >> 4) & 15, tx = (best >> 8) & 15, ty = (best >> 12) & 15;
@@ -801,6 +914,7 @@
     evalRed: evalRed,
     bestMove: bestMove,
     think: think,
+    bookInfo: bookInfo,
     moveText: moveText,
     findKing: findKing
   };
