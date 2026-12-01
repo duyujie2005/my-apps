@@ -571,7 +571,7 @@
       w.postMessage({
         type: "go", id: AIID, fen: S.fen, side: S.side, level: S.level,
         repList: S.posHist.slice(-10),
-        msCap: S.history.length < 8 ? 800 : 0     // 开局阶段不必长考，快点落子
+        msCap: 0     // 不封顶，按难度档位给足时间（入门 1.5 秒 ~ 超强 9 秒）
       });
     } catch (err) { AIW = null; aiFallback(); }
   }

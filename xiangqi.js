@@ -109,6 +109,7 @@
     BB.set(bi);
     KPOS[0] = kingIdx(BB, 1);
     KPOS[1] = kingIdx(BB, -1);
+    CNT.fill(0);
     var s = 0, i, p, pi, sg;
     for (i = 0; i < 90; i++) {
       p = BB[i];
@@ -116,10 +117,25 @@
         pi = p > 0 ? p - 1 : 6 - p;
         sg = p > 0 ? 1 : -1;
         s += sg * (MAT[pi] + PST[i * 14 + pi]);
+        CNT[p > 0 ? p : 8 - p]++;
       }
     }
     EV = s;
   }
+
+  // 少士少象、被强子压着 → 家里不安全，扣分（红方视角）
+  function kingSafe() {
+    var rA = CNT[2], rB = CNT[3], bA = CNT[10], bB = CNT[11];
+    var bHeavy = CNT[13] + CNT[14] + CNT[12];
+    var rHeavy = CNT[5] + CNT[6] + CNT[4];
+    var rp = (2 - rA) * 14 + (2 - rB) * 10;
+    var bp = (2 - bA) * 14 + (2 - bB) * 10;
+    rp = bHeavy > 1 ? rp : (rp >> 1);
+    bp = rHeavy > 1 ? bp : (bp >> 1);
+    return bp - rp;
+  }
+
+  function staticEval() { return EV; }
 
   function kingsFace() {
     var a = KPOS[0], c = KPOS[1];
@@ -152,6 +168,7 @@
       var zc = to * 14 + ci;
       HLO ^= ZL[zc]; HHI ^= ZH[zc];
       EV -= (cap > 0 ? 1 : -1) * (MAT[ci] + PST[to * 14 + ci]);
+      CNT[cap > 0 ? cap : 8 - cap]--;
     }
     return cap;
   }
@@ -172,6 +189,7 @@
       var zc = to * 14 + ci;
       HLO ^= ZL[zc]; HHI ^= ZH[zc];
       EV += (cap > 0 ? 1 : -1) * (MAT[ci] + PST[to * 14 + ci]);
+      CNT[cap > 0 ? cap : 8 - cap]++;
     }
   }
 
@@ -363,6 +381,7 @@
   }
 
   // ---------------- 评估 --------------
+  // 子力：车1000 马440 炮500 士象220 兵118（这张表和位置表是上一版调好的，先沿用）
   var MAT = new Int32Array([0, 220, 220, 440, 1000, 500, 118, 0, 220, 220, 440, 1000, 500, 118]);
   var PST = new Int32Array(90 * 14);
   (function () {
@@ -392,6 +411,8 @@
       }
     }
   })();
+  // 双方的士、象个数（王的安全要用，增量维护）
+  var CNT = new Int32Array(16);   // CNT[1..7] 红士象兵马炮车兵；CNT[9..15] 黑
 
   function evalBoard(b) {
     var s = 0, i, p, pi, sg;
@@ -409,7 +430,7 @@
   function evalRed(b) { return evalBoard(typeof b[0] === "number" ? b : toInt(b)); }
 
   // ---------------- 置换表 / 启发 --------------
-  var TT_BITS = 19, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
+  var TT_BITS = 20, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
   var ttKey = new Int32Array(TT_SIZE);
   var ttDepth = new Int8Array(TT_SIZE);
   var ttFlag = new Int8Array(TT_SIZE);
@@ -428,35 +449,49 @@
   var MATE = 100000, INF = 200000;
   var nodes = 0, deadline = 0, stopped = false;
 
-  // 排序：TT 着法 → 杀手 → 吃子（按被吃子等级降序）→ 其余
-  // 直接在 buf 内原地分区，不再分配临时数组（这是每节点都跑的热路径）
-  function orderMoves(size, mvTT, ply) {
-    var buf = gbuf[ply], k0 = killer[ply * 2], k1 = killer[ply * 2 + 1];
-    var n = 0, i, j, t, to, cap, sc, bs, bi;
+  var scoreBuf = [];
+  for (var qb = 0; qb < MAXPLY; qb++) { scoreBuf.push(new Int32Array(160)); }
 
-    if (mvTT) {
-      for (i = 0; i < size; i++) { if (buf[i] === mvTT) { t = buf[0]; buf[0] = buf[i]; buf[i] = t; break; } }
-      n = 1;
-    }
-    for (j = 0; j < 2; j++) {
-      var kk = j === 0 ? k0 : k1;
-      if (!kk) { continue; }
-      for (i = n; i < size; i++) { if (buf[i] === kk) { t = buf[n]; buf[n] = buf[i]; buf[i] = t; n++; break; } }
-    }
-    var capStart = n;
-    for (i = n; i < size; i++) {
-      to = ((buf[i] >> 12) & 15) * 9 + ((buf[i] >> 8) & 15);
-      if (BB[to] !== 0) { t = buf[n]; buf[n] = buf[i]; buf[i] = t; n++; }
-    }
-    for (i = capStart; i < n - 1; i++) {
-      bi = i; bs = -1;
-      for (j = i; j < n; j++) {
-        to = ((buf[j] >> 12) & 15) * 9 + ((buf[j] >> 8) & 15);
+  // 排序：TT 着法 → 杀手 → 吃子（大子吃小子的反着排，避免拿车换兵）→ 历史启发
+  function orderMoves(size, mvTT, ply, capsOnly) {
+    var buf = gbuf[ply], sc = scoreBuf[ply];
+    var k0 = killer[ply * 2], k1 = killer[ply * 2 + 1];
+    var i, mv, from, to, cap, s, cv, av;
+    for (i = 0; i < size; i++) {
+      mv = buf[i];
+      if (capsOnly) {
+        from = ((mv >> 4) & 15) * 9 + (mv & 15);
+        to = ((mv >> 12) & 15) * 9 + ((mv >> 8) & 15);
         cap = BB[to];
-        sc = cap > 0 ? cap : -cap;
-        if (sc > bs) { bs = sc; bi = j; }
+        if (cap !== 0) {
+          cv = MAT[cap > 0 ? cap - 1 : 6 - cap];
+          av = MAT[BB[from] > 0 ? BB[from] - 1 : 6 - BB[from]];
+          sc[i] = 0x30000000 + cv * 16 - av;
+        } else { sc[i] = -1; }
+        continue;
       }
-      if (bi !== i) { t = buf[i]; buf[i] = buf[bi]; buf[bi] = t; }
+      if (mv === mvTT) { s = 0x7fffffff; }
+      else if (mv === k0) { s = 0x60000000; }
+      else if (mv === k1) { s = 0x58000000; }
+      else {
+        from = ((mv >> 4) & 15) * 9 + (mv & 15);
+        to = ((mv >> 12) & 15) * 9 + ((mv >> 8) & 15);
+        cap = BB[to];
+        if (cap !== 0) {
+          cv = MAT[cap > 0 ? cap - 1 : 6 - cap];
+          av = MAT[BB[from] > 0 ? BB[from] - 1 : 6 - BB[from]];
+          s = 0x30000000 + cv * 16 - av;
+        } else {
+          s = hist[from * 90 + to];
+        }
+      }
+      sc[i] = s;
+    }
+    // 插入排序：着法一般 30~40 个，比完整快排快且不用额外内存
+    for (i = 1; i < size; i++) {
+      var m2 = buf[i], v2 = sc[i], j = i - 1;
+      while (j >= 0 && sc[j] < v2) { buf[j + 1] = buf[j]; sc[j + 1] = sc[j]; j--; }
+      buf[j + 1] = m2; sc[j + 1] = v2;
     }
     return size;
   }
@@ -466,14 +501,14 @@
     if (stopped) { return 0; }
     nodes++;
     if ((nodes & 2047) === 0 && Date.now() > deadline) { stopped = true; return 0; }
-    if (ply >= MAXPLY - 2) { return TURN * EV; }
+    if (ply >= MAXPLY - 2) { return TURN * staticEval(); }
 
-    var stand = TURN * EV;
+    var stand = TURN * staticEval();
     if (stand >= beta) { return stand; }
     if (stand > alpha) { alpha = stand; }
 
     var size = gen(TURN, gbuf[ply], 1);
-    orderMoves(size, 0, ply);
+    orderMoves(size, 0, ply, 1);
     var any = 0;
     for (var k = 0; k < size; k++) {
       var mv = gbuf[ply][k];
@@ -516,39 +551,54 @@
     return alpha;
   }
 
-  // ---------------- 主搜索 --------------
+  // ---------------- 主搜索 ----------------
+  // 减少深度表：搜得越深、排得越靠后的安静着法，砍得越多
+  var LM_TAB = new Int32Array(64 * 64);
+  (function () {
+    for (var d = 0; d < 64; d++) {
+      for (var m = 0; m < 64; m++) {
+        LM_TAB[d * 64 + m] = d < 3 ? 0 : Math.floor(0.75 + Math.log(d) * Math.log(m) / 2.1);
+      }
+    }
+  })();
+
   function negamax(depth, alpha, beta, ply) {
     if (stopped) { return 0; }
     nodes++;
     if ((nodes & 2047) === 0 && Date.now() > deadline) { stopped = true; return 0; }
-    if (ply >= MAXPLY - 4) { return TURN * EV; }
+    if (ply >= MAXPLY - 6) { return TURN * staticEval(); }
 
+    // 同一路线重复出现 → 和棋趋势
     pathHash[ply] = HLO;
-    for (var r = ply - 2; r >= 0 && r >= ply - 16; r -= 2) {
+    for (var r = ply - 2; r >= 0 && r >= ply - 18; r -= 2) {
       if (pathHash[r] === HLO) { return 0; }
     }
 
-    var tti = HLO & TT_MASK;
-    var mvTT = 0;
-    if (ttKey[tti] === HHI && ttDepth[tti] > 0) {
-      var td = ttDepth[tti] - 1;
+    var pv = (beta - alpha) > 1;
+    var tti = HLO & TT_MASK, mvTT = 0;
+    if (ttKey[tti] === HHI) {
       mvTT = ttMv[tti];
-      if (td >= depth) {
+      if (ttDepth[tti] >= depth) {
         var tv = ttVal[tti], f = ttFlag[tti];
+        if (tv > MATE - 1000) { tv -= ply; } else if (tv < -MATE + 1000) { tv += ply; }
         if (f === 1) { return tv; }
         if (f === 2 && tv >= beta) { return tv; }
         if (f === 3 && tv <= alpha) { return tv; }
       }
     }
 
+    // 被将军就多算一手，避免漏看杀棋
+    var inChk = inCheckI(TURN) ? 1 : 0;
+    // 将军不额外加深度：静态搜索里已经会把吃子和应将算进去，加了反而炸树
     if (depth <= 0) { return qsearch(alpha, beta, ply); }
 
-    var inChk = 0;
-    if (depth >= 5) { inChk = inCheckI(TURN) ? 1 : 0; }
-
-    if (depth >= 5 && !inChk && ply > 0 && alpha > -MATE + 2000 && beta < MATE - 2000) {
+    // 空着裁剪：白白让一手对手都赢不了，说明这边已经够好
+    if (!pv && !inChk && depth >= 5 && ply > 0 &&
+        alpha > -MATE + 2000 && beta < MATE - 2000 &&
+        (CNT[1] + CNT[2] + CNT[4] + CNT[5] + CNT[6]) > 2) {
+      var R = 3;
       TURN = -TURN; HLO ^= ZTL; HHI ^= ZTH;
-      var nv = -negamax(depth - 3, -beta, -beta + 1, ply + 1);
+      var nv = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1);
       HLO ^= ZTL; HHI ^= ZTH; TURN = -TURN;
       if (stopped) { return 0; }
       if (nv >= beta) { return beta; }
@@ -556,8 +606,7 @@
 
     var size = gen(TURN, gbuf[ply]);
     size = orderMoves(size, mvTT, ply);
-    var best = -INF, bestMv = 0, origAlpha = alpha, legal = 0;
-    var buf = gbuf[ply];
+    var buf = gbuf[ply], best = -INF, bestMv = 0, origAlpha = alpha, legal = 0;
 
     for (var k = 0; k < size; k++) {
       var mv = buf[k];
@@ -574,8 +623,17 @@
       if (legal === 1) {
         v = -negamax(depth - 1, -beta, -alpha, ply + 1);
       } else {
-        var reduce = (depth >= 4 && legal > 3 && cap === 0) ? 1 : 0;
-        v = -negamax(depth - 1 - reduce, -alpha - 1, -alpha, ply + 1);
+        var rr = 0;
+        if (depth >= 4 && cap === 0 && legal > 3) {
+          rr = 1;
+
+        }
+        if (rr > 0) {
+          v = -negamax(depth - 1 - rr, -alpha - 1, -alpha, ply + 1);
+          if (!stopped && v > alpha) { v = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1); }
+        } else {
+          v = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
+        }
         if (!stopped && v > alpha && v < beta) {
           v = -negamax(depth - 1, -beta, -alpha, ply + 1);
         }
@@ -593,7 +651,9 @@
             if (cap === 0) {
               if (killer[ply * 2] !== mv) { killer[ply * 2 + 1] = killer[ply * 2]; killer[ply * 2] = mv; }
               var f2 = ((mv >> 4) & 15) * 9 + (mv & 15);
-              hist[f2 * 90 + to] += depth * depth;
+              var hk = f2 * 90 + to;
+              hist[hk] += depth * depth;
+              if (hist[hk] > 800000) { hist[hk] = 800000; }
             }
             break;
           }
@@ -604,17 +664,18 @@
     if (legal === 0) { return -MATE + ply; }
 
     if (best > -MATE + 1000 && best < MATE - 1000) {
-      if (ttKey[tti] !== HHI || ttDepth[tti] <= depth + 1) {
+      if (ttKey[tti] !== HHI || ttDepth[tti] <= depth) {
         ttKey[tti] = HHI;
-        ttDepth[tti] = depth + 1;
+        ttDepth[tti] = depth;
         ttFlag[tti] = best <= origAlpha ? 3 : (best >= beta ? 2 : 1);
-        ttVal[tti] = best;
+        var sv = best;
+        if (sv > MATE - 1000) { sv += ply; } else if (sv < -MATE + 1000) { sv -= ply; }
+        ttVal[tti] = sv;
         ttMv[tti] = bestMv;
       }
     }
     return best;
   }
-
   // ---------------- 根节点 --------------
   function legalRootMoves(side) {
     var size = gen(side, lbuf), out = [], k;
@@ -631,14 +692,15 @@
     return out;
   }
 
+  // 六档全部拉到很高：最弱一档也按 1 秒深算（约 8-10 层），最强档 9 秒
   var LEVELS = [
     null,
-    { name: "入门", depth: 2, ms: 150, noise: 700, spread: 900, bookP: 0.7 },
-    { name: "简单", depth: 4, ms: 300, noise: 260, spread: 280, bookP: 1 },
-    { name: "普通", depth: 6, ms: 700, noise: 70, spread: 130, bookP: 1 },
-    { name: "困难", depth: 10, ms: 1200, noise: 0, spread: 60, bookP: 1 },
-    { name: "大师", depth: 14, ms: 1800, noise: 0, spread: 24, bookP: 1 },
-    { name: "超强", depth: 20, ms: 3000, noise: 0, spread: 0, bookP: 1 }
+    { name: "入门", depth: 14, ms: 1500, noise: 0, spread: 0, bookP: 1 },
+    { name: "简单", depth: 16, ms: 2200, noise: 0, spread: 0, bookP: 1 },
+    { name: "普通", depth: 18, ms: 3000, noise: 0, spread: 0, bookP: 1 },
+    { name: "困难", depth: 22, ms: 4200, noise: 0, spread: 0, bookP: 1 },
+    { name: "大师", depth: 28, ms: 6000, noise: 0, spread: 0, bookP: 1 },
+    { name: "超强", depth: 48, ms: 9000, noise: 0, spread: 0, bookP: 1 }
   ];
 
   // ---------------- 开局棋谱库 ----------------
@@ -727,6 +789,7 @@
     var budget = (msCap && msCap < cfg.ms) ? msCap : cfg.ms;
     deadline = Date.now() + budget;
     for (var i = 0; i < MAXPLY * 2; i++) { killer[i] = 0; }
+    for (i = 0; i < hist.length; i++) { hist[i] = hist[i] >> 2; }   // 历史启发慢慢遗忘，避免一局越走越偏
 
     var t0 = Date.now();
     var list = legalRootMoves(TURN);
@@ -767,30 +830,43 @@
       }
     }
 
+    var prevScore = 0;
     for (var d = 1; d <= cfg.depth; d++) {
-      var alpha = -INF, bm = 0, bs = -INF, bsv = 0;
-      var scores = new Array(order.length);
-      for (var oi = 0; oi < order.length; oi++) {
-        var mvi = list[order[oi]];
-        makeI(0, mvi);
-        TURN = -TURN; HLO ^= ZTL; HHI ^= ZTH;
-        var v;
-        if (oi === 0) {
-          v = -negamax(d - 1, -INF, -alpha, 1);
-        } else {
-          v = -negamax(d - 1, -alpha - 1, -alpha, 1);
-          if (!stopped && v > alpha) { v = -negamax(d - 1, -INF, -alpha, 1); }
+      // 窄窗试探：围绕上一层的分数开个 ±60 的窗，框不住再放开重算，省很多节点
+      var wlo = -INF, whi = INF;
+      if (d >= 5 && Math.abs(prevScore) < MATE - 2000) { wlo = prevScore - 60; whi = prevScore + 60; }
+      var bm = 0, bs = -INF, bsv = 0, scores = null, oi, mvi, v, vv;
+      for (var att = 0; att < 2; att++) {
+        var alpha = wlo;
+        scores = new Array(order.length);
+        bm = 0; bs = -INF; bsv = 0;
+        for (oi = 0; oi < order.length; oi++) {
+          mvi = list[order[oi]];
+          makeI(0, mvi);
+          TURN = -TURN; HLO ^= ZTL; HHI ^= ZTH;
+          if (oi === 0) {
+            v = -negamax(d - 1, -whi, -alpha, 1);
+          } else {
+            v = -negamax(d - 1, -alpha - 1, -alpha, 1);
+            if (!stopped && v > alpha) { v = -negamax(d - 1, -whi, -alpha, 1); }
+          }
+          HLO ^= ZTL; HHI ^= ZTH; TURN = -TURN;
+          unmakeI(0, mvi);
+          if (stopped) { break; }
+          vv = v + (cfg.noise ? (Math.random() * cfg.noise - cfg.noise / 2) : 0);
+          if (repPen) { vv -= repPen[order[oi]]; }
+          scores[oi] = vv;
+          if (vv > bs) { bs = vv; bm = mvi; bsv = v; if (v > alpha) { alpha = v; } }
         }
-        HLO ^= ZTL; HHI ^= ZTH; TURN = -TURN;
-        unmakeI(0, mvi);
-        if (stopped) { break; }
-        var vv = v + (cfg.noise ? (Math.random() * cfg.noise - cfg.noise / 2) : 0);
-        if (repPen) { vv -= repPen[order[oi]]; }
-        scores[oi] = vv;
-        if (vv > bs) { bs = vv; bm = mvi; bsv = v; if (v > alpha) { alpha = v; } }
+        if (stopped || bm === 0) { break; }
+        if (bs <= wlo && wlo > -INF) { wlo = -INF; whi = INF; continue; }
+        if (bs >= whi && whi < INF) { wlo = -INF; whi = INF; continue; }
+        break;
       }
       if (stopped && bm === 0) { break; }
+
       if (bm) {
+        prevScore = bsv;
         best = bm; bestScore = bs; doneDepth = d;
         lastMoves = [];
         lastScores = [];
