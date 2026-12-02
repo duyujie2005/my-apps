@@ -120,7 +120,7 @@
 
 <div class="board" id="board">
   <div class="inner" id="inner">
-    <svg id="grid" viewBox="0 0 8 8" preserveAspectRatio="none"></svg>
+    <svg id="grid" viewBox="0 0 18 18" preserveAspectRatio="none"></svg>
   </div>
 </div>
 
@@ -198,6 +198,7 @@
   };
 
   function drawGrid() {
+    el.grid.setAttribute("viewBox", "0 0 " + (N - 1) + " " + (N - 1));
     var s = "", i;
     for (i = 0; i < N; i++) {
       s += '<line x1="' + i + '" y1="0" x2="' + i + '" y2="' + (N - 1) + '" />';
