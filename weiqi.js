@@ -1,10 +1,10 @@
-/* 围棋引擎（9 路）· 杜裕杰的软件柜
+/* 围棋引擎（19 路）· 杜裕杰的软件柜
    规则：气、提子、禁自杀、简化打劫、pass、中国规则数子（贴目 7.5）。
    AI：局面启发式 + 一步反击评估（快，够新手打）。 */
 (function (root) {
   "use strict";
 
-  var N = 9;
+  var N = 19;
   var EMPTY = 0, BLACK = 1, WHITE = 2;
   var KOMI = 7.5;
 
@@ -130,14 +130,19 @@
     };
   }
 
-  /* ---------- 位置权重（9 路常识：三线好、一线差） ---------- */
+  /* ---------- 位置权重（19 路常识：三四线好、一二线差、中腹略加分） ---------- */
   function posBonus(x, y) {
+    var far = N - 1;
+    var d = Math.min(x, far - x, y, far - y);   /* 到最近一条边的距离 */
     var s = 0;
-    if (x === 2 || x === 6) { s += 2.5; }
-    if (y === 2 || y === 6) { s += 2.5; }
-    if (x === 4 && y === 4) { s += 2; }
-    if (x === 0 || x === 8 || y === 0 || y === 8) { s -= 5; }
-    if (x === 1 || x === 7 || y === 1 || y === 7) { s -= 1.5; }
+    if (d === 3) { s += 2.4; }        /* 四线：取势 */
+    else if (d === 2) { s += 2.1; }   /* 三线：取地 */
+    else if (d === 4) { s += 1.1; }
+    else if (d === 1) { s -= 2.4; }   /* 二线 */
+    else if (d === 0) { s -= 6; }     /* 一线 */
+    var cx = (N - 1) / 2;
+    var dc = Math.abs(x - cx) + Math.abs(y - cx);
+    if (dc <= 4) { s += (5 - dc) * 0.45; }   /* 中腹小加分，别一味爬边 */
     return s;
   }
 
@@ -184,9 +189,24 @@
     var out = [], i, hasStone = false;
     for (i = 0; i < b.length; i++) { if (b[i] !== 0) { hasStone = true; break; } }
 
+    if (!hasStone) {
+      /* 空盘开局：不遍历 361 点，只挑星位和三四线常型，省时间也不乱下 */
+      var far = N - 1, mid = (N - 1) / 2, zs = [3, mid, far - 3];
+      for (var a = 0; a < zs.length; a++) {
+        for (var bb = 0; bb < zs.length; bb++) { out.push(I(zs[a], zs[bb])); }
+      }
+      var xs = [2, 4, far - 2, far - 4];
+      for (var c1 = 0; c1 < xs.length; c1++) {
+        for (var c2 = 0; c2 < xs.length; c2++) {
+          var ii = I(xs[c1], xs[c2]);
+          if (out.indexOf(ii) < 0) { out.push(ii); }
+        }
+      }
+      return out;
+    }
+
     for (i = 0; i < b.length; i++) {
       if (b[i] !== 0 || i === koIdx) { continue; }
-      if (!hasStone) { out.push(i); continue; }
       var x = X(i), y = Y(i), near = false;
       for (var dy = -3; dy <= 3 && !near; dy++) {
         for (var dx = -3; dx <= 3; dx++) {
@@ -249,7 +269,7 @@
     return { x: X(bestP.i), y: Y(bestP.i), score: Math.round(bestNet), tried: top };
   }
 
-  var COLS = "ABCDEFGHJ";
+  var COLS = "ABCDEFGHJKLMNOPQRST";
   function toName(x, y) { return COLS.charAt(x) + (N - y); }
 
   var api = {

@@ -55,6 +55,21 @@
     border-radius: 50%; background: #2b6df6AA; box-shadow: 0 0 0 5px #2b6df633; cursor: pointer;
   }
   .hint.cap { background: #e0492cAA; }
+  /* 上一手提示：起点淡灰虚圈，落点橙色脉冲圈（电脑下完一眼能看到落在哪） */
+  .from-mark {
+    position: absolute; width: 6.4%; aspect-ratio: 1; transform: translate(-50%, -50%);
+    border-radius: 50%; border: 2px dashed #7b8798AA; pointer-events: none;
+  }
+  .to-mark {
+    position: absolute; width: 15.2%; aspect-ratio: 1; transform: translate(-50%, -50%);
+    border-radius: 50%; border: 3px solid #ff8a00; pointer-events: none; z-index: 3;
+    box-shadow: 0 0 0 4px #ff8a0033, 0 0 14px #ff8a0099;
+    animation: toPop .5s ease-out 2;
+  }
+  @keyframes toPop {
+    0% { transform: translate(-50%, -50%) scale(1.45); opacity: .15; }
+    100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  }
   .lock { position: absolute; inset: 0; background: #00000010; border-radius: 10px; display: none; }
 
   /* 顶部细条：返回、状态、菜单都放这儿，不压棋盘 */
@@ -330,7 +345,7 @@
 
   function render() {
     var b = XQ.parseFEN(S.fen);
-    var olds = el.inner.querySelectorAll(".piece,.hint");
+    var olds = el.inner.querySelectorAll(".piece,.hint,.from-mark,.to-mark");
     for (var i = 0; i < olds.length; i++) { olds[i].remove(); }
 
     // 当前这一方是不是正被将军（红黑都算，状态条要提示）
@@ -352,9 +367,20 @@
       }
     }
 
+    // 上一手的起点 + 落点标记（人机下完能立刻看到电脑把子落到哪）
+    if (S.lastMove && !S.mustPick) {
+      var from = document.createElement("div");
+      from.className = "from-mark";
+      from.style.cssText = posStyle(S.lastMove.fx, S.lastMove.fy);
+      el.inner.appendChild(from);
+      var to = document.createElement("div");
+      to.className = "to-mark";
+      to.style.cssText = posStyle(S.lastMove.tx, S.lastMove.ty);
+      el.inner.appendChild(to);
+    }
+
     // 可走点
-    S.curMoves = [];
-    if (S.selected && !S.over && canPlay()) {
+    S.curMoves = [];    if (S.selected && !S.over && canPlay()) {
       S.curMoves = XQ.legalMoves(b, S.side).filter(function (m) {
         return m.fx === S.selected.x && m.fy === S.selected.y;
       });
@@ -403,8 +429,13 @@
         var head = (S.history.length === 0 && S.humanSide === "b") ? "电脑先走…" : "电脑在想…";
         el.status.innerHTML = head + "<span style='opacity:.7'>第 " + (S.thinkDepth || 1) + " 层 · " + ntxt + "</span>";
       } else {
-        el.status.innerHTML = S.side === S.humanSide ? "轮到你走（你执<b>" + (S.humanSide === "r" ? "红" : "黑") + "</b>）"
-          : "电脑走棋中…";
+        var lastTip = "";
+        var lh = S.history[S.history.length - 1];
+        if (lh && lh.side !== S.humanSide) {
+          lastTip = "<span style='opacity:.7'>　电脑刚走 <b>" + lh.text + "</b>，橙圈是落点</span>";
+        }
+        el.status.innerHTML = (S.side === S.humanSide ? "轮到你走（你执<b>" + (S.humanSide === "r" ? "红" : "黑") + "</b>）"
+          : "电脑走棋中…") + lastTip;
       }
     } else if (S.mode === "online") {
       if (!S.room) { el.status.innerHTML = "建房间或输入房间号加入"; return; }
